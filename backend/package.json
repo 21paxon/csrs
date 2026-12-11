@@ -14,7 +14,8 @@
     "db:restore": "node scripts/restore.js",
     "push:keys": "node scripts/generate-vapid-keys.js",
     "seed:admin": "node scripts/seed-admin.js",
-    "smoke": "node scripts/smoke-test.js"
+    "smoke": "node scripts/smoke-test.js",
+    "test": "node --test tests/*.test.js"
   },
   "license": "UNLICENSED",
   "private": true,

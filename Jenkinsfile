@@ -41,12 +41,20 @@ pipeline {
                 sh '''
                     echo "Checking JavaScript syntax..."
 
-                    find backend/src backend/scripts \
+                    find backend/src backend/scripts backend/tests \
                         -type f -name "*.js" \
                         -exec node --check {} \\;
 
                     echo "JavaScript syntax validation passed."
                 '''
+            }
+        }
+
+        stage('Automated Tests') {
+            steps {
+                dir("${BACKEND_DIR}") {
+                    sh 'npm test'
+                }
             }
         }
     }
