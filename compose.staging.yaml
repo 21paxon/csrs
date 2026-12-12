@@ -1,0 +1,36 @@
+
+services:
+  csrs-staging-db:
+    image: postgres:16-alpine
+    container_name: csrs-staging-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+    volumes:
+      - csrs-staging-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  csrs-backend-staging:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: csrs-backend-staging:1.0
+    container_name: csrs-backend-staging
+    env_file:
+      - ${STAGING_ENV_FILE:-/home/kali/csrs-staging/.env}
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      csrs-staging-db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  csrs-staging-postgres-data:
+    name: csrs-staging-postgres-data

@@ -11,20 +11,28 @@ const BATCH_SIZE = 20;
 
 async function deliver(job) {
   let payload = job.payload;
+
   if (payload?.encrypted) {
     const key = crypto.createHash('sha256').update(appConfig.jwtSecret).digest();
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(payload.iv, 'base64'));
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      key,
+      Buffer.from(payload.iv, 'base64')
+    );
     decipher.setAuthTag(Buffer.from(payload.tag, 'base64'));
     payload = JSON.parse(Buffer.concat([
-      decipher.update(Buffer.from(payload.data, 'base64')), decipher.final()
+      decipher.update(Buffer.from(payload.data, 'base64')),
+      decipher.final()
     ]).toString('utf8'));
   }
+
   if (job.channel === 'push' && process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
     webpush.setVapidDetails(
       process.env.VAPID_SUBJECT || 'mailto:security@rp.ac.rw',
       process.env.VAPID_PUBLIC_KEY,
       process.env.VAPID_PRIVATE_KEY
     );
+
     try {
       await webpush.sendNotification({
         endpoint: job.recipient,
@@ -41,36 +49,51 @@ async function deliver(job) {
       return;
     } catch (err) {
       if (err.statusCode === 404 || err.statusCode === 410) {
-        await db.query('DELETE FROM push_subscriptions WHERE endpoint = $1', [job.recipient]);
+        await db.query(
+          'DELETE FROM push_subscriptions WHERE endpoint = $1',
+          [job.recipient]
+        );
       }
       throw err;
     }
   }
+
   const config = {
     email: ['EMAIL_API_URL', 'EMAIL_API_KEY'],
     sms: ['SMS_API_URL', 'SMS_API_KEY'],
     push: ['PUSH_API_URL', 'PUSH_API_KEY']
   }[job.channel];
+
   const [urlKey, tokenKey] = config;
   const endpoint = process.env[urlKey];
+
   if (!endpoint && process.env.NODE_ENV !== 'production') {
     if (payload.sensitive) {
       console.log(`[CSRS DEV ONLY ${job.channel} fake] ${job.recipient}: ${payload.message}`);
       return;
     }
+
     console.log(`[CSRS ${job.channel} fake] ${job.recipient}: ${job.payload.title} — ${job.payload.message}`);
     return;
   }
+
   if (!endpoint) throw new Error(`${job.channel} delivery is not configured`);
+
   const headers = { 'content-type': 'application/json' };
-  if (process.env[tokenKey]) headers.authorization = `Bearer ${process.env[tokenKey]}`;
+  if (process.env[tokenKey]) {
+    headers.authorization = `Bearer ${process.env[tokenKey]}`;
+  }
+
   const response = await fetch(endpoint, {
     method: 'POST',
     headers,
     body: JSON.stringify({ channel: job.channel, to: job.recipient, ...payload }),
     signal: AbortSignal.timeout(10000)
   });
-  if (!response.ok) throw new Error(`${job.channel} provider returned HTTP ${response.status}`);
+
+  if (!response.ok) {
+    throw new Error(`${job.channel} provider returned HTTP ${response.status}`);
+  }
 }
 
 async function drainNotificationQueue() {
@@ -94,6 +117,7 @@ async function drainNotificationQueue() {
   for (const job of rows) {
     try {
       await deliver(job);
+
       await db.query(
         `UPDATE notification_queue
             SET status = 'sent', sent_at = CURRENT_TIMESTAMP, locked_at = NULL,
@@ -102,17 +126,27 @@ async function drainNotificationQueue() {
         [job.id]
       );
     } catch (err) {
-      const attempts = job.attempts + 1;
+      const attempts = Number(job.attempts) + 1;
       const delayMinutes = Math.min(60, 2 ** Math.min(attempts, 6));
+
       await db.query(
         `UPDATE notification_queue
-            SET status = CASE WHEN $2 >= $3 THEN 'failed' ELSE 'pending' END,
-                attempts = $2,
+            SET status = CASE
+                  WHEN $2::INTEGER >= $3::INTEGER THEN 'failed'
+                  ELSE 'pending'
+                END,
+                attempts = $2::INTEGER,
                 locked_at = NULL,
-                next_attempt_at = CURRENT_TIMESTAMP + ($4 * INTERVAL '1 minute'),
+                next_attempt_at = CURRENT_TIMESTAMP + ($4::DOUBLE PRECISION * INTERVAL '1 minute'),
                 last_error = $5
           WHERE id = $1`,
-        [job.id, attempts, RETRY_LIMIT, delayMinutes, String(err.message).slice(0, 1000)]
+        [
+          job.id,
+          attempts,
+          RETRY_LIMIT,
+          delayMinutes,
+          String(err.message).slice(0, 1000)
+        ]
       );
     }
   }
@@ -127,18 +161,22 @@ async function repeatUnacknowledgedAlerts() {
         AND COALESCE(last_repeated_at, triggered_at) <= CURRENT_TIMESTAMP - INTERVAL '1 minute'
       RETURNING id, user_id, lat, lng, message, repeat_count`
   );
+
   for (const alert of rows) {
     const senderResult = await db.query(
       'SELECT full_name, phone, username FROM users WHERE id = $1',
       [alert.user_id]
     );
+
     const sender = senderResult.rows[0];
     const senderDetails = sender
       ? `From ${sender.full_name || sender.username}.${sender.phone ? ` Phone: ${sender.phone}.` : ' Phone number is not recorded.'}`
       : 'Sender details are unavailable.';
+
     const position = alert.lat == null || alert.lng == null
       ? 'Location is unknown.'
       : `Location: ${alert.lat}, ${alert.lng}.`;
+
     await notifyRoles(
       [ROLES.ADMIN, ROLES.HEAD_OF_SECURITY],
       'UNACKNOWLEDGED EMERGENCY ALERT',
@@ -146,6 +184,7 @@ async function repeatUnacknowledgedAlerts() {
       'emergency',
       `/emergency/${alert.id}`
     );
+
     await notifyOnDutyOfficers(
       'UNACKNOWLEDGED EMERGENCY ALERT',
       `Emergency alert #${alert.id} remains unacknowledged. ${senderDetails} ${position}`,
@@ -172,9 +211,13 @@ async function detectMissedPatrolCheckpoints() {
      ON CONFLICT (roster_id, checkpoint_id) DO NOTHING
      RETURNING roster_id, checkpoint_id`
   );
+
   const pending = await db.query(
-    `SELECT roster_id, checkpoint_id FROM patrol_missed_alerts WHERE notified_at IS NULL`
+    `SELECT roster_id, checkpoint_id
+       FROM patrol_missed_alerts
+      WHERE notified_at IS NULL`
   );
+
   if (pending.rows.length) {
     await notifyRoles(
       [ROLES.ADMIN, ROLES.HEAD_OF_SECURITY],
@@ -183,11 +226,17 @@ async function detectMissedPatrolCheckpoints() {
       'patrol',
       '/dashboard.html#patrol'
     );
+
     await db.query(
-      `UPDATE patrol_missed_alerts p SET notified_at = CURRENT_TIMESTAMP
-        FROM unnest($1::int[], $2::int[]) AS pending(roster_id, checkpoint_id)
-       WHERE p.roster_id = pending.roster_id AND p.checkpoint_id = pending.checkpoint_id`,
-      [pending.rows.map((row) => row.roster_id), pending.rows.map((row) => row.checkpoint_id)]
+      `UPDATE patrol_missed_alerts p
+          SET notified_at = CURRENT_TIMESTAMP
+         FROM unnest($1::bigint[], $2::bigint[]) AS pending(roster_id, checkpoint_id)
+        WHERE p.roster_id = pending.roster_id
+          AND p.checkpoint_id = pending.checkpoint_id`,
+      [
+        pending.rows.map((row) => row.roster_id),
+        pending.rows.map((row) => row.checkpoint_id)
+      ]
     );
   }
 }
@@ -198,6 +247,7 @@ let running = false;
 async function runOnce() {
   if (running) return;
   running = true;
+
   try {
     await Promise.all([
       drainNotificationQueue(),
@@ -213,7 +263,10 @@ async function runOnce() {
 
 function start() {
   if (timer) return;
-  timer = setInterval(runOnce, Number(process.env.BACKGROUND_WORKER_INTERVAL_MS) || 5000);
+  timer = setInterval(
+    runOnce,
+    Number(process.env.BACKGROUND_WORKER_INTERVAL_MS) || 5000
+  );
   timer.unref();
   void runOnce();
 }

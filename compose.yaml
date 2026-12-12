@@ -1,0 +1,12 @@
+services:
+  csrs-backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: csrs-backend:1.3
+    container_name: csrs-backend-compose
+    ports:
+      - "3000:3000"
+    env_file:
+      - backend/.env
+    restart: unless-stopped
